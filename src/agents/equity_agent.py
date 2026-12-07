@@ -84,7 +84,7 @@ class EquityAgent:
 
             self.last_cards = current_cards
 
-            print(f"New equity: {self.last_equity:.1%}")
+            #print(f"New equity: {self.last_equity:.1%}")
 
         equity = self.last_equity
 
