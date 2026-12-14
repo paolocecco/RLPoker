@@ -47,11 +47,12 @@ def get_agent_name(agent):
 
 
 
-def evaluate_agents(player1, player2, num_hands=1000):
-    player1profit = 0 
+def evaluate_agents(player1, player2, num_hands=1000, env_config=None):
+    player1profit = 0
     hand_results = []
     action_history = []
-    env = create_environment()
+    # env_config must match the state encoding a learned agent was trained on
+    env = create_environment(config=env_config)
 
     for episode in range(num_hands):
         if isinstance(player1, EquityAgent):
