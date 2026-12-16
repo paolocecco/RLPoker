@@ -17,10 +17,11 @@ import json
 import os
 
 import matplotlib
-matplotlib.use("Agg")              # save charts to files, never open a window
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import torch
 from rlcard.agents import DQNAgent
+from rlcard.utils import set_seed
 
 from agents.agent_wrapper import AgentWrapper
 from environments.rlcard_env import create_environment
@@ -35,13 +36,14 @@ class LearnedAgentPlayer:
 
     runner.py calls player(state) and expects an action name such as "raise".
     A learned agent has eval_step(state), which returns an action id, so this
-    calls eval_step (best action, no exploration) and turns the id into a name.
+    calls eval_step and turns the id into a name. DQN can act greedily; SAC
+    samples its learned mixed strategy during evaluation.
     """
 
     def __init__(self, agent, actions, name="learner"):
         self.agent = agent
-        self.actions = actions     # the env's id -> name list, e.g. ['call', 'raise', 'fold', 'check']
-        self.__name__ = name       # runner.py's get_agent_name reads __name__
+        self.actions = actions
+        self.__name__ = name
 
     def __call__(self, state):
         action_id, _ = self.agent.eval_step(state)
@@ -51,10 +53,10 @@ class LearnedAgentPlayer:
 def _as_runner_player(opponent, actions):
     """Turn one of TrainingEnv's opponents back into something runner.py can call."""
     if isinstance(opponent, AgentWrapper):
-        return opponent.fn         # the original function, so runner.py resets EquityAgents itself
+        return opponent.fn
     if not getattr(opponent, "use_raw", True):
-        return LearnedAgentPlayer(opponent, actions, name=opponent.name)   # e.g. a frozen DQN
-    return opponent
+        return LearnedAgentPlayer(opponent, actions, name=opponent.name)
+    return getattr(opponent, "policy", opponent.step)
 
 
 def _swap_seats(hand_results, action_history, hand_offset):
@@ -89,7 +91,7 @@ def detailed_evaluation(learner, opponents, env_config=None, num_hands=2000, out
         hands1, actions1 = _swap_seats(hands1, actions1, hand_offset=half)
 
         hands, action_log = hands0 + hands1, actions0 + actions1
-        metrics = calculate_metrics(hands, action_log, player_id=0)    # player 0 = learner
+        metrics = calculate_metrics(hands, action_log, player_id=0)
         metrics["opponent"] = opponent.name
         report[opponent.name] = metrics
 
@@ -144,6 +146,8 @@ def run_experiment(name, opponents, env_config=None, learner=None,
     eval_hands:        hands per opponent in each evaluation during training
     final_eval_hands:  hands per opponent in the final evaluation (split across both seats)
     """
+    if seed is not None:
+        set_seed(seed)
     log_dir = os.path.join("runs", name)
 
     # 1. Learner, sized to this env's encoding
@@ -168,7 +172,7 @@ def run_experiment(name, opponents, env_config=None, learner=None,
     best_path = os.path.join(log_dir, "best.pt")
     evaluated = "latest (in memory)"
     if os.path.exists(best_path) and hasattr(type(learner), "from_checkpoint"):
-        checkpoint = torch.load(best_path, weights_only=False)   # our own file, so this is safe
+        checkpoint = torch.load(best_path, weights_only=False)
         learner = type(learner).from_checkpoint(checkpoint)
         evaluated = "best.pt"
 
@@ -186,6 +190,9 @@ def run_experiment(name, opponents, env_config=None, learner=None,
     # 5. Save settings and results together
     results = {
         "name": name,
+        "learner": type(learner).__name__,
+        "learner_settings": getattr(learner, "settings", None),
+        "seed": seed,
         "env_config": env_config,
         "state_size": env.env.state_shape[0][0],
         "opponents": [o.name for o in env.opponents],

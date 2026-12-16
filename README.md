@@ -42,3 +42,31 @@ pyproject.toml                 Packaging configuration
 
 Dependencies are listed in `requirements.txt` and are installed by
 `python -m pip install -e .`.
+
+## SAC
+
+### Train SAC
+
+```bash
+python scripts/train_sac.py --name sac_loose_equity --opponents loose_equity --hands 20000
+```
+
+To train against several opponents, list them after `--opponents`:
+
+```bash
+python scripts/train_sac.py --name sac_pool --opponents loose_equity calling_station rule_based --hands 20000
+```
+
+Use a new `--name` for each run. Models, results, and plots are saved in
+`runs/<name>/`. `best.pt` is the model with the highest evaluation score;
+`latest.pt` is the model at the end of training.
+
+### Test a saved model
+
+```bash
+python scripts/evaluate_sac.py --checkpoint runs/sac_loose_equity/best.pt --opponents loose_equity --hands 2000 --output results/sac_test
+```
+
+Use an even number of test hands so both seats are tested equally. Results and
+plots go into the chosen output folder. BB/100 means big blinds won or lost per
+100 hands.
