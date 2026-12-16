@@ -16,33 +16,56 @@ from agents.poker_agents import (
 )
 from environments.experiment import run_experiment
 from environments.extended_rlcard_env import GROUP_131  # noqa: F401  (for ENV_CONFIG below)
+from agents.dqn.agent import DQNAgent
+from agents.opponents import OPPONENTS, make_opponent
+from environments.rlcard_env import create_environment
 
-NAME = "dqn_test"
-ENV_CONFIG = None          # None = full 164 inputs; GROUP_131 = the group's 131-input version
+NAME = "mike_dqn_individual_loose_equity_seed42_foldtest2"
+SEED = 42
 
-# Quick test (about a minute). For a real run use roughly:
-#   TRAIN_HANDS = 100_000, EVAL_EVERY = 5_000, EVAL_HANDS = 1_000, FINAL_EVAL_HANDS = 4_000
-TRAIN_HANDS = 2_000
-EVAL_EVERY = 500
-EVAL_HANDS = 200
-FINAL_EVAL_HANDS = 400
-
+TRAIN_HANDS = 50_000
+EVAL_EVERY = 10_000
+EVAL_HANDS = 1_000
+FINAL_EVAL_HANDS = 10_000
 
 def main():
-    opponents = [
-        tight_aggressive_agent,
-        calling_station_agent,
-        AgentWrapper(loose_equity_agent, name="loose_equity"),
+    training_opponents = [
+    make_opponent("loose_equity")
     ]
+
+    evaluation_opponents = [
+        make_opponent(name)
+        for name in OPPONENTS
+    ]
+
+    ENV_CONFIG = {
+    "game": "limit-holdem",
+    }
+
+    probe = create_environment(config=ENV_CONFIG, seed=SEED)
+
+    learner = DQNAgent(
+        state_dim=probe.state_shape[0][0]
+    )
+    import random
+    import numpy as np
+    import torch
+
+    random.seed(SEED)
+    np.random.seed(SEED)
+    torch.manual_seed(SEED)
 
     run_experiment(
         NAME,
-        opponents,
+        training_opponents,
+        evaluation_opponents=evaluation_opponents,
         env_config=ENV_CONFIG,
+        learner=learner,
         train_hands=TRAIN_HANDS,
         eval_every=EVAL_EVERY,
         eval_hands=EVAL_HANDS,
         final_eval_hands=FINAL_EVAL_HANDS,
+        seed=SEED,
     )
 
 

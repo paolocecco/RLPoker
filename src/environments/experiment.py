@@ -46,16 +46,31 @@ class LearnedAgentPlayer:
     def __call__(self, state):
         action_id, _ = self.agent.eval_step(state)
         return self.actions[action_id]
+    
+
+class OpponentRunnerPlayer:
+    def __init__(self, opponent):
+        self.opponent = opponent
+        self.__name__ = opponent.name
+
+    def __call__(self, state):
+        return self.opponent.step(state)
+
+    def reset(self):
+        if hasattr(self.opponent, "reset"):
+            self.opponent.reset()
 
 
 def _as_runner_player(opponent, actions):
-    """Turn one of TrainingEnv's opponents back into something runner.py can call."""
     if isinstance(opponent, AgentWrapper):
-        return opponent.fn         # the original function, so runner.py resets EquityAgents itself
-    if not getattr(opponent, "use_raw", True):
-        return LearnedAgentPlayer(opponent, actions, name=opponent.name)   # e.g. a frozen DQN
-    return opponent
+        return opponent.fn
 
+    if not getattr(opponent, "use_raw", True):
+        return LearnedAgentPlayer(
+            opponent, actions, name=opponent.name
+        )
+
+    return OpponentRunnerPlayer(opponent)
 
 def _swap_seats(hand_results, action_history, hand_offset):
     """Relabel a run where the learner sat in seat 1 so the learner is player 0."""
@@ -130,9 +145,17 @@ def plot_learning_curve(csv_path, save_path):
     plt.close()
 
 
-def run_experiment(name, opponents, env_config=None, learner=None,
-                   train_hands=100_000, eval_every=5_000, eval_hands=1_000,
-                   final_eval_hands=2_000, seed=None):
+def run_experiment(
+    name,
+    opponents,
+    env_config=None,
+    learner=None,
+    train_hands=100_000,
+    eval_every=5_000,
+    eval_hands=1_000,
+    final_eval_hands=2_000,
+    seed=None,
+    evaluation_opponents=None,):
     """Train `learner` against `opponents`, then evaluate its best checkpoint in detail.
 
     name:              folder name under runs/ (use a new name for every run)
@@ -154,7 +177,16 @@ def run_experiment(name, opponents, env_config=None, learner=None,
                            mlp_layers=[128, 128])
 
     # 2. Train (writes eval_log.csv, latest.pt, best.pt)
-    env = TrainingEnv(learner, opponents, env_config=env_config, seed=seed, log_dir=log_dir)
+    if evaluation_opponents is None:
+        evaluation_opponents = opponents
+    env = TrainingEnv(
+    learner,
+    opponents,
+    env_config=env_config,
+    seed=seed,
+    log_dir=log_dir,
+    evaluation_opponents=evaluation_opponents,
+    )
     print(f"Training '{name}' for {train_hands} hands against "
           f"{[o.name for o in env.opponents]}")
     env.train(num_hands=train_hands, eval_every=eval_every, eval_hands=eval_hands)
@@ -174,8 +206,13 @@ def run_experiment(name, opponents, env_config=None, learner=None,
 
     # 4. Detailed evaluation with runner.py + metrics.py + plots.py
     print(f"Final evaluation of {evaluated}:")
-    report = detailed_evaluation(learner, env.opponents, env_config=env_config,
-                                 num_hands=final_eval_hands, out_dir=log_dir)
+    report = detailed_evaluation(
+    learner,
+    env.evaluation_opponents,
+    env_config=env_config,
+    num_hands=final_eval_hands,
+    out_dir=log_dir,)
+
     overall = sum(m["bb_per_100"] for m in report.values()) / len(report)
 
     best_training_eval = None
@@ -188,7 +225,9 @@ def run_experiment(name, opponents, env_config=None, learner=None,
         "name": name,
         "env_config": env_config,
         "state_size": env.env.state_shape[0][0],
-        "opponents": [o.name for o in env.opponents],
+        "training_opponents": [o.name for o in env.opponents],
+        "evaluation_opponents": [o.name for o in env.evaluation_opponents],
+        "seed": seed,
         "train_hands": train_hands,
         "eval_every": eval_every,
         "eval_hands": eval_hands,

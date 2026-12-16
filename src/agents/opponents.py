@@ -29,6 +29,9 @@ class OpponentAgent:
 
     def eval_step(self, state):
         return self.step(state), {}
+    def reset(self):
+        if hasattr(self.policy, "reset"):
+            self.policy.reset()
 
 
 # Name -> RLCard agent. Add new opponents here and they become available to

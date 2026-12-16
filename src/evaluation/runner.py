@@ -55,11 +55,9 @@ def evaluate_agents(player1, player2, num_hands=1000, env_config=None):
     env = create_environment(config=env_config)
 
     for episode in range(num_hands):
-        if isinstance(player1, EquityAgent):
-            player1.reset()
-
-        if isinstance(player2, EquityAgent):
-            player2.reset()
+        for player in (player1, player2):
+            if hasattr(player, "reset"):
+                player.reset()
 
         state, player_id = env.reset()
         state = env.get_state(player_id)
