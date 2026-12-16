@@ -29,6 +29,23 @@ The script creates a Limit Hold'em environment, assigns an RLCard
 available actions, state shapes, and payoffs. The payoff values vary between
 runs.
 
+## Baseline tournament
+
+```zsh
+python scripts/baseline_tournament.py --hands-per-seat 1000 --seed 42
+```
+
+The seven fixed opponents play 21 pairings, with both seat orders for each
+pair. The script writes `standings.csv` (ranked by average profit per hand)
+and `matchups.csv` (one row per opponent in each pairing) to
+`results/baseline_tournament/`. Use `--output-dir` to save a run elsewhere.
+
+Profit and pot size are measured in big blinds. Pot size is the total
+committed at the end of the hand, including blinds and any unmatched bet.
+Showdown frequency is the share of hands that end without a fold. VPIP is
+the share in which the player calls or raises preflop. Forced blinds and
+checks do not count toward VPIP. Action frequencies are shares of decisions.
+
 ## Project layout
 
 ```text

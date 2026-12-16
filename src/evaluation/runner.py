@@ -47,11 +47,10 @@ def get_agent_name(agent):
 
 
 
-def evaluate_agents(player1, player2, num_hands=1000):
-    player1profit = 0 
+def evaluate_agents(player1, player2, num_hands=1000, *, seed=None):
     hand_results = []
     action_history = []
-    env = create_environment()
+    env = create_environment(seed=seed)
 
     for episode in range(num_hands):
         if isinstance(player1, EquityAgent):
@@ -65,43 +64,33 @@ def evaluate_agents(player1, player2, num_hands=1000):
         decision = 1
 
         while not env.is_over():
-
-            legal_actions = get_legal_actions(
-                env, state, player_id, decision
-            )
-
-            # Temporary random policy
-            if ( player_id == 0 ):
-                action = player1(state)
-            else:
-                action = player2(state)
+            legal_actions = get_legal_actions(env, state, player_id, decision)
+            agent = player1 if player_id == 0 else player2
+            action = agent(state)
 
             action_history.append({
                 "hand_id": episode,
                 "player_id": player_id,
                 "street": get_street(state),
                 "legal_actions": legal_actions,
-                "selected_action": action
+                "selected_action": action,
             })
-
-            # Apply the action and obtain the next state
-            state, player_id = env.step(action, raw_action = True)
+            state, player_id = env.step(action, raw_action=True)
             decision += 1
-            
 
-
-        
-        player1profit += env.get_payoffs()[0]
+        payoffs = env.get_payoffs()
         hand_results.append({
             "hand_id": episode,
             "player_0": get_agent_name(player1),
-            "player_1":get_agent_name(player2),
-            "payoff_0": float(env.get_payoffs()[0]),
-        "payoff_1": float(env.get_payoffs()[1])
+            "player_1": get_agent_name(player2),
+            "payoff_0": float(payoffs[0]),
+            "payoff_1": float(payoffs[1]),
+            "showdown": action != "fold",
+            "pot_size_bb": sum(player.in_chips for player in env.game.players)
+            / env.game.big_blind,
         })
 
     return hand_results, action_history
-
 
 
 def get_legal_actions(env, state, player_id, decision):
