@@ -167,7 +167,7 @@ def run_experiment(
     name:              folder name under runs/ (use a new name for every run)
     opponents:         list of agents; plain functions are wrapped automatically
     evaluation_opponents: defaults to all seven registered opponents
-    env_config:        state encoding, e.g. GROUP_131; None = full 164 inputs
+    env_config:        state encoding, e.g. GROUP_131; None = full 173 inputs
     learner:           agent to train; None builds an RLCard DQN sized for env_config
     train_hands:       training hands
     eval_every:        evaluate (CSV row + checkpoint) every this many hands
