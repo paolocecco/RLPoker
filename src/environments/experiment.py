@@ -160,6 +160,7 @@ def run_experiment(
     final_eval_hands=2_000,
     seed=None,
     evaluation_opponents=None,
+    dqn_log=None,
 ):
     """Train `learner` against `opponents`, then evaluate its best checkpoint in detail.
 
@@ -195,7 +196,7 @@ def run_experiment(
     )
     print(f"Training '{name}' for {train_hands} hands against "
           f"{[o.name for o in env.opponents]}")
-    env.train(num_hands=train_hands, eval_every=eval_every, eval_hands=eval_hands)
+    env.train(num_hands=train_hands, eval_every=eval_every, eval_hands=eval_hands, dqn_log=dqn_log)
     print()
 
     csv_path = os.path.join(log_dir, "eval_log.csv")

@@ -128,7 +128,7 @@ class TrainingEnv:
             print(f"Unnecessary folds: {self.learner.unnecessary_folds}")
         return scores
 
-    def train(self, num_hands=10000, eval_every=5000, eval_hands=1000):
+    def train(self, num_hands=10000, eval_every=5000, eval_hands=1000, dqn_log=None):
 
         path = os.path.join(self.logs_dir, "eval_log.csv")
         opponent_names = [ opponent.name for opponent in self.evaluation_opponents ]
@@ -137,6 +137,11 @@ class TrainingEnv:
         if not os.path.exists(path):
             with open(path, "w", newline="") as f:
                 csv.writer(f).writerow(header)
+
+        if dqn_log is not None:
+            dqn_log.parent.mkdir(parents=True, exist_ok=True)
+            with dqn_log.open("x", newline="") as f:
+                csv.writer(f).writerow(["hand", "steps", "epsilon", "loss", "eval_bb_per_hand"])
 
         best = float("-inf")
 
@@ -153,6 +158,13 @@ class TrainingEnv:
 
             with open(path, "a", newline="") as f:
                 csv.writer(f).writerow(row)
+
+            if dqn_log is not None:
+                with dqn_log.open("a", newline="") as f:
+                    csv.writer(f).writerow([
+                        self.hands_played, self.learner.total_steps, self.learner.epsilon(),
+                        self.learner.last_loss, scores["overall"] / 100,
+                    ])
 
             filename = f"checkpoint_{self.hands_played}.pt"
             self.learner.save_checkpoint(self.logs_dir, filename)
