@@ -31,6 +31,7 @@ class DQNAgent:
         eps_decay_steps=50_000,
         target_update=1_000,
         warmup=1_000,
+        
     ):
         self.use_raw = False  # RLCard: we return action ids, not strings
 
@@ -50,6 +51,8 @@ class DQNAgent:
         self.buffer = ReplayBuffer(buffer_size)
         self.total_steps = 0
         self.last_loss = None
+        self.unnecessary_folds = 0
+        self.fold_and_check_available = 0
 
     def epsilon(self):
         progress = self.total_steps / self.eps_decay_steps
@@ -60,7 +63,17 @@ class DQNAgent:
             obs = torch.as_tensor(state["obs"], dtype=torch.float32)
             q = self.q_net(obs).numpy()
         q[~legal_mask(state)] = -np.inf
-        return int(np.argmax(q))
+        action = int(np.argmax(q))  
+
+        legal_actions = state["legal_actions"]
+
+        if 2 in legal_actions and 3 in legal_actions:
+            self.fold_and_check_available += 1
+
+            if action == 2:
+                self.unnecessary_folds += 1
+
+        return action 
 
     def step(self, state):
         if random.random() < self.epsilon():
@@ -101,3 +114,22 @@ class DQNAgent:
         loss.backward()
         self.optimizer.step()
         self.last_loss = loss.item()
+
+    
+    def save_checkpoint(self, directory, filename):
+        import os
+
+        os.makedirs(directory, exist_ok=True)
+
+        checkpoint = {
+            "q_net": self.q_net.state_dict(),
+            "target_net": self.target_net.state_dict(),
+            "optimizer": self.optimizer.state_dict(),
+            "total_steps": self.total_steps,
+            "buffer": list(self.buffer.buffer),
+        }
+
+        torch.save(
+            checkpoint,
+            os.path.join(directory, filename)
+        )

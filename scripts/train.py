@@ -1,48 +1,149 @@
-"""
-Train a DQN against a list of opponents, then evaluate its best checkpoint.
+"""Edit the settings below, then run python scripts/train.py from the repo root."""
 
-Run from the repo root:
-    .\.pokerenv\Scripts\python.exe scripts\train.py
+import argparse
+from pathlib import Path
+import sys
 
-Results go to runs/<NAME>/ (CSV, learning curve, checkpoints, final_results.json, plots).
-Use a new NAME for every run so results don't mix.
-"""
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from agents.agent_wrapper import AgentWrapper
-from agents.poker_agents import (
-    calling_station_agent,
-    loose_equity_agent,
-    tight_aggressive_agent,
-)
+import torch
+from rlcard.utils import set_seed
+
+from agents.dqn.agent import DQNAgent
+from agents.opponents import OPPONENTS, make_opponent
+from agents.sac_agent import SACAgent
 from environments.experiment import run_experiment
-from environments.extended_rlcard_env import GROUP_131  # noqa: F401  (for ENV_CONFIG below)
+from environments.extended_rlcard_env import GROUP_131, GROUP_131_FIXED
+from environments.rlcard_env import create_environment
 
-NAME = "dqn_test"
-ENV_CONFIG = None          # None = full 164 inputs; GROUP_131 = the group's 131-input version
+ALGORITHM = "DQN"  # Change to "SAC" to run the same experiment with SAC.
 
-# Quick test (about a minute). For a real run use roughly:
-#   TRAIN_HANDS = 100_000, EVAL_EVERY = 5_000, EVAL_HANDS = 1_000, FINAL_EVAL_HANDS = 4_000
-TRAIN_HANDS = 2_000
-EVAL_EVERY = 500
-EVAL_HANDS = 200
-FINAL_EVAL_HANDS = 400
+# Available names for either opponent list:
+# "random", "calling_station", "loose_aggressive", "tight_aggressive",
+# "rule_based", "loose_equity", "tight_equity"
+TRAINING_OPPONENTS = ["loose_equity"]
+EVALUATION_OPPONENTS = list(OPPONENTS)  # All seven, independent of training.
+SEED = 42
+REPRESENTATION = "full"  # full, group131 or group131_fixed
+TRAIN_HANDS = 50_000
+EVAL_EVERY = 10_000
+EVAL_HANDS = 1_000
+FINAL_EVAL_HANDS = 10_000
+RUN_TAG = "run1"  # Change for repeat runs with the same algorithm, opponents and seed.
+
+
+DQN_CONFIG = {
+    "hidden": 128,
+    "lr": 0.0001,
+    "gamma": 0.99,
+    "buffer_size": 100_000,
+    "batch_size": 64,
+    "eps_start": 1.0,
+    "eps_end": 0.05,
+    "eps_decay_steps": 50_000,
+    "target_update": 1_000,
+    "warmup": 1_000,
+}
+
+SAC_CONFIG = {
+    "hidden_size": 128,
+    "lr": 0.0003,
+    "batch_size": 128,
+    "buffer_size": 100_000,
+    "warmup": 1_000,
+    "gamma": 1.0,
+    "tau": 0.005,
+    "initial_alpha": 0.1,
+    "entropy_ratio": 0.3,
+}
+
+REPRESENTATIONS = {"full": None, "group131": GROUP_131, "group131_fixed": GROUP_131_FIXED}
+
+
+def build_opponents(names):
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Each opponent list must be nonempty and contain unique names.")
+    opponents = []
+    for name in names:
+        agent = make_opponent(name)
+        agent.name = name  # Keep registry names in the CSV, including random.
+        opponents.append(agent)
+    return opponents
 
 
 def main():
-    opponents = [
-        tight_aggressive_agent,
-        calling_station_agent,
-        AgentWrapper(loose_equity_agent, name="loose_equity"),
-    ]
+    parser = argparse.ArgumentParser(description="Train DQN or SAC with shared evaluation settings.")
+    parser.add_argument("--algorithm", type=str.upper, choices=["DQN", "SAC"], default=ALGORITHM)
+    parser.add_argument("--opponents", "--opponent", nargs="+", choices=OPPONENTS, default=TRAINING_OPPONENTS)
+    parser.add_argument("--evaluation-opponents", nargs="+", choices=OPPONENTS, default=EVALUATION_OPPONENTS)
+    parser.add_argument("--representation", choices=REPRESENTATIONS, default=REPRESENTATION)
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--hands", "--episodes", type=int, default=TRAIN_HANDS)
+    parser.add_argument("--eval-every", type=int, default=EVAL_EVERY)
+    parser.add_argument("--eval-hands", type=int, default=EVAL_HANDS)
+    parser.add_argument("--final-eval-hands", type=int, default=FINAL_EVAL_HANDS)
+    parser.add_argument("--name", help="Override the generated run folder name")
+    parser.add_argument("--log", type=Path, help="DQN diagnostics CSV (default: runs/<name>/dqn.csv)")
+    parser.add_argument("--hidden-size", type=int)
+    parser.add_argument("--lr", "--learning-rate", type=float)
+    parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--buffer-size", type=int)
+    parser.add_argument("--warmup", type=int)
+    args = parser.parse_args()
+    if min(args.hands, args.eval_every, args.eval_hands) < 1:
+        parser.error("Training hands, evaluation interval and evaluation hands must be positive.")
+    if args.final_eval_hands < 2 or args.final_eval_hands % 2:
+        parser.error("Final evaluation hands must split evenly between both seats.")
 
-    run_experiment(
-        NAME,
-        opponents,
-        env_config=ENV_CONFIG,
-        train_hands=TRAIN_HANDS,
-        eval_every=EVAL_EVERY,
-        eval_hands=EVAL_HANDS,
-        final_eval_hands=FINAL_EVAL_HANDS,
+    is_dqn = args.algorithm == "DQN"
+    config = (DQN_CONFIG if is_dqn else SAC_CONFIG).copy()
+    for key in ("lr", "batch_size", "buffer_size", "warmup", "hidden_size"):
+        value = getattr(args, key)
+        if value is not None:
+            config["hidden" if is_dqn and key == "hidden_size" else key] = value
+    if min(config["lr"], config["batch_size"], config["buffer_size"],
+           config["hidden" if is_dqn else "hidden_size"]) <= 0:
+        parser.error("Learning rate and network, batch and buffer sizes must be positive.")
+    if config["buffer_size"] < config["batch_size"] or config["warmup"] < 0:
+        parser.error("Buffer must fit a batch and warmup must be nonnegative.")
+    if is_dqn and config["warmup"] < config["batch_size"]:
+        parser.error("DQN warmup must be at least the batch size.")
+
+    name = args.name or f"{args.algorithm.lower()}_vs_{'_'.join(args.opponents)}_seed{args.seed}_{RUN_TAG}"
+    folder = Path("runs") / name
+    if folder.exists() and any(folder.iterdir()):
+        parser.error(f"{folder} already contains results. Change RUN_TAG or --name.")
+    if args.log and not is_dqn:
+        parser.error("--log is only for DQN diagnostics.")
+    log = (args.log or folder / "dqn.csv") if is_dqn else None
+    if log and log.exists():
+        parser.error(f"{log} already exists. Choose a new --log path.")
+
+    torch.set_num_threads(1)
+    set_seed(args.seed)
+    training = build_opponents(args.opponents)
+    evaluation = build_opponents(args.evaluation_opponents)
+    env_config = REPRESENTATIONS[args.representation]
+    probe = create_environment(config=env_config, seed=args.seed)
+    config.update(state_dim=probe.state_shape[0][0], num_actions=probe.num_actions)
+    if is_dqn:
+        learner = DQNAgent(**config)
+        learner.settings = config
+    else:
+        learner = SACAgent(**config, seed=args.seed, env_config=env_config)
+
+    return run_experiment(
+        name,
+        opponents=training,
+        evaluation_opponents=evaluation,
+        learner=learner,
+        env_config=env_config,
+        train_hands=args.hands,
+        eval_every=args.eval_every,
+        eval_hands=args.eval_hands,
+        final_eval_hands=args.final_eval_hands,
+        seed=args.seed,
+        dqn_log=log,
     )
 
 

@@ -12,6 +12,7 @@ Output folder:
     final/<opponent>/*.png     cumulative profit and action distribution per opponent
 """
 
+import copy
 import csv
 import json
 import os
@@ -23,6 +24,7 @@ import torch
 from rlcard.agents import DQNAgent
 from rlcard.utils import set_seed
 
+from agents.dqn.agent import DQNAgent as ProjectDQNAgent
 from agents.agent_wrapper import AgentWrapper
 from environments.rlcard_env import create_environment
 from environments.training_env import TrainingEnv
@@ -48,16 +50,31 @@ class LearnedAgentPlayer:
     def __call__(self, state):
         action_id, _ = self.agent.eval_step(state)
         return self.actions[action_id]
+    
+
+class OpponentRunnerPlayer:
+    def __init__(self, opponent):
+        self.opponent = opponent
+        self.__name__ = opponent.name
+
+    def __call__(self, state):
+        return self.opponent.step(state)
+
+    def reset(self):
+        if hasattr(self.opponent, "reset"):
+            self.opponent.reset()
 
 
 def _as_runner_player(opponent, actions):
-    """Turn one of TrainingEnv's opponents back into something runner.py can call."""
     if isinstance(opponent, AgentWrapper):
         return opponent.fn
-    if not getattr(opponent, "use_raw", True):
-        return LearnedAgentPlayer(opponent, actions, name=opponent.name)
-    return getattr(opponent, "policy", opponent.step)
 
+    if not getattr(opponent, "use_raw", True):
+        return LearnedAgentPlayer(
+            opponent, actions, name=opponent.name
+        )
+
+    return OpponentRunnerPlayer(opponent)
 
 def _swap_seats(hand_results, action_history, hand_offset):
     """Relabel a run where the learner sat in seat 1 so the learner is player 0."""
@@ -132,13 +149,24 @@ def plot_learning_curve(csv_path, save_path):
     plt.close()
 
 
-def run_experiment(name, opponents, env_config=None, learner=None,
-                   train_hands=100_000, eval_every=5_000, eval_hands=1_000,
-                   final_eval_hands=2_000, seed=None):
+def run_experiment(
+    name,
+    opponents,
+    env_config=None,
+    learner=None,
+    train_hands=100_000,
+    eval_every=5_000,
+    eval_hands=1_000,
+    final_eval_hands=2_000,
+    seed=None,
+    evaluation_opponents=None,
+    dqn_log=None,
+):
     """Train `learner` against `opponents`, then evaluate its best checkpoint in detail.
 
     name:              folder name under runs/ (use a new name for every run)
     opponents:         list of agents; plain functions are wrapped automatically
+    evaluation_opponents: defaults to all seven registered opponents
     env_config:        state encoding, e.g. GROUP_131; None = full 164 inputs
     learner:           agent to train; None builds an RLCard DQN sized for env_config
     train_hands:       training hands
@@ -158,10 +186,17 @@ def run_experiment(name, opponents, env_config=None, learner=None,
                            mlp_layers=[128, 128])
 
     # 2. Train (writes eval_log.csv, latest.pt, best.pt)
-    env = TrainingEnv(learner, opponents, env_config=env_config, seed=seed, log_dir=log_dir)
+    env = TrainingEnv(
+        learner,
+        opponents,
+        env_config=env_config,
+        seed=seed,
+        log_dir=log_dir,
+        evaluation_opponents=evaluation_opponents,
+    )
     print(f"Training '{name}' for {train_hands} hands against "
           f"{[o.name for o in env.opponents]}")
-    env.train(num_hands=train_hands, eval_every=eval_every, eval_hands=eval_hands)
+    env.train(num_hands=train_hands, eval_every=eval_every, eval_hands=eval_hands, dqn_log=dqn_log)
     print()
 
     csv_path = os.path.join(log_dir, "eval_log.csv")
@@ -175,11 +210,24 @@ def run_experiment(name, opponents, env_config=None, learner=None,
         checkpoint = torch.load(best_path, weights_only=False)
         learner = type(learner).from_checkpoint(checkpoint)
         evaluated = "best.pt"
+    elif os.path.exists(best_path) and isinstance(learner, ProjectDQNAgent):
+        # Only the online network is needed for greedy evaluation.
+        learner = copy.copy(learner)
+        learner.q_net = copy.deepcopy(learner.q_net)
+        checkpoint = torch.load(best_path, map_location="cpu", weights_only=False)
+        learner.q_net.load_state_dict(checkpoint["q_net"])
+        evaluated = "best.pt"
 
     # 4. Detailed evaluation with runner.py + metrics.py + plots.py
     print(f"Final evaluation of {evaluated}:")
-    report = detailed_evaluation(learner, env.opponents, env_config=env_config,
-                                 num_hands=final_eval_hands, out_dir=log_dir)
+    report = detailed_evaluation(
+        learner,
+        env.evaluation_opponents,
+        env_config=env_config,
+        num_hands=final_eval_hands,
+        out_dir=log_dir,
+    )
+
     overall = sum(m["bb_per_100"] for m in report.values()) / len(report)
 
     best_training_eval = None
@@ -195,7 +243,8 @@ def run_experiment(name, opponents, env_config=None, learner=None,
         "seed": seed,
         "env_config": env_config,
         "state_size": env.env.state_shape[0][0],
-        "opponents": [o.name for o in env.opponents],
+        "training_opponents": [o.name for o in env.opponents],
+        "evaluation_opponents": [o.name for o in env.evaluation_opponents],
         "train_hands": train_hands,
         "eval_every": eval_every,
         "eval_hands": eval_hands,

@@ -29,10 +29,13 @@ class OpponentAgent:
 
     def eval_step(self, state):
         return self.step(state), {}
+    def reset(self):
+        if hasattr(self.policy, "reset"):
+            self.policy.reset()
 
 
 # Name -> RLCard agent. Add new opponents here and they become available to
-# --opponent in scripts/train_dqn.py.
+# --opponents in scripts/train.py.
 OPPONENTS = {
     "random": lambda: RandomAgent(num_actions=4),
     "calling_station": lambda: OpponentAgent(poker_agents.calling_station_agent, "calling_station"),

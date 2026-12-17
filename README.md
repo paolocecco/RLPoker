@@ -43,25 +43,28 @@ pyproject.toml                 Packaging configuration
 Dependencies are listed in `requirements.txt` and are installed by
 `python -m pip install -e .`.
 
-## SAC
+## Train DQN or SAC
 
-### Train SAC
-
-```bash
-python scripts/train_sac.py --name sac_loose_equity --opponents loose_equity --hands 20000
-```
-
-To train against several opponents, list them after `--opponents`:
+Edit `ALGORITHM`, the two opponent lists, and the shared experiment settings in
+`scripts/train.py`, then run `python scripts/train.py`. The default trains against
+loose equity and evaluates against all seven opponents. Edit `DQN_CONFIG` or
+`SAC_CONFIG` to tune one learner. Command-line options override file settings.
 
 ```bash
-python scripts/train_sac.py --name sac_pool --opponents loose_equity calling_station rule_based --hands 20000
+python scripts/train.py --algorithm DQN --name dqn_loose_equity --opponents loose_equity --hands 20000
+python scripts/train.py --algorithm SAC --name sac_loose_equity --opponents loose_equity --hands 20000
+python scripts/train.py --algorithm SAC --name sac_pool --opponents loose_equity calling_station rule_based --hands 20000
 ```
 
-Use a new `--name` for each run. Models, results, and plots are saved in
-`runs/<name>/`. `best.pt` is the model with the highest evaluation score;
-`latest.pt` is the model at the end of training.
+Use `--representation full`, `group131` or `group131_fixed` for either learner.
+Run `python scripts/train.py --help` for all options. For repeat runs, change
+`RUN_TAG` or pass a fresh `--name`. Each `runs/<name>/` contains the learner
+settings in `final_results.json`, plots, evaluation scores and checkpoints.
+`best.pt` has the highest overall evaluation score and `latest.pt` is the final model.
+DQN also logs steps, epsilon, loss and overall BB/hand in `dqn.csv` (override
+with `--log`). The main evaluation CSV uses BB/100.
 
-### Test a saved model
+### Test a saved SAC model
 
 ```bash
 python scripts/evaluate_sac.py --checkpoint runs/sac_loose_equity/best.pt --opponents loose_equity --hands 2000 --output results/sac_test
