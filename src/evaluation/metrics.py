@@ -1,3 +1,10 @@
+# RLCard's Hand.category is defined only once five cards are visible.
+HAND_CATEGORIES = {
+    None: "preflop", 1: "high_card", 2: "one_pair", 3: "two_pair",
+    4: "three_of_a_kind", 5: "straight", 6: "flush", 7: "full_house",
+    8: "four_of_a_kind", 9: "straight_flush",
+}
+
 
 def calculate_metrics(hand_results, action_history, player_id=0):
     """Calculate performance metrics for a player."""
@@ -27,18 +34,21 @@ def calculate_metrics(hand_results, action_history, player_id=0):
     tie_rate = ties / num_hands
 
     # 4. Count the player's actions
-    actions = [
-        record["selected_action"]
-        for record in action_history
-        if record["player_id"] == player_id
-    ]
-
-    action_counts = {
-        action: actions.count(action)
-        for action in ["fold", "check", "call", "raise"]
+    action_counts = dict.fromkeys(("fold", "check", "call", "raise"), 0)
+    by_strength = {
+        category: {**action_counts, "total": 0} for category in HAND_CATEGORIES.values()
     }
+    for record in action_history:
+        if record["player_id"] != player_id:
+            continue
+        action = record["selected_action"]
+        action_counts[action] += 1
+        category = HAND_CATEGORIES[record["hand_strength"]]
+        counts = by_strength[category]
+        counts[action] += 1
+        counts["total"] += 1
 
-    total_actions = len(actions)
+    total_actions = sum(action_counts.values())
 
     action_distribution = {
         action: count / total_actions if total_actions else 0
@@ -56,5 +66,6 @@ def calculate_metrics(hand_results, action_history, player_id=0):
         "loss_rate": loss_rate,
         "tie_rate": tie_rate,
         "action_counts": action_counts,
+        "action_counts_by_hand_strength": by_strength,
         "action_distribution": action_distribution
     }
