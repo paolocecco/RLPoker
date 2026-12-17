@@ -12,16 +12,19 @@ Output folder:
     final/<opponent>/*.png     cumulative profit and action distribution per opponent
 """
 
+import copy
 import csv
 import json
 import os
 
 import matplotlib
-matplotlib.use("Agg")              # save charts to files, never open a window
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import torch
 from rlcard.agents import DQNAgent
+from rlcard.utils import set_seed
 
+from agents.dqn.agent import DQNAgent as ProjectDQNAgent
 from agents.agent_wrapper import AgentWrapper
 from environments.rlcard_env import create_environment
 from environments.training_env import TrainingEnv
@@ -35,13 +38,14 @@ class LearnedAgentPlayer:
 
     runner.py calls player(state) and expects an action name such as "raise".
     A learned agent has eval_step(state), which returns an action id, so this
-    calls eval_step (best action, no exploration) and turns the id into a name.
+    calls eval_step and turns the id into a name. DQN can act greedily; SAC
+    samples its learned mixed strategy during evaluation.
     """
 
     def __init__(self, agent, actions, name="learner"):
         self.agent = agent
-        self.actions = actions     # the env's id -> name list, e.g. ['call', 'raise', 'fold', 'check']
-        self.__name__ = name       # runner.py's get_agent_name reads __name__
+        self.actions = actions
+        self.__name__ = name
 
     def __call__(self, state):
         action_id, _ = self.agent.eval_step(state)
@@ -104,7 +108,7 @@ def detailed_evaluation(learner, opponents, env_config=None, num_hands=2000, out
         hands1, actions1 = _swap_seats(hands1, actions1, hand_offset=half)
 
         hands, action_log = hands0 + hands1, actions0 + actions1
-        metrics = calculate_metrics(hands, action_log, player_id=0)    # player 0 = learner
+        metrics = calculate_metrics(hands, action_log, player_id=0)
         metrics["opponent"] = opponent.name
         report[opponent.name] = metrics
 
@@ -155,11 +159,13 @@ def run_experiment(
     eval_hands=1_000,
     final_eval_hands=2_000,
     seed=None,
-    evaluation_opponents=None,):
+    evaluation_opponents=None,
+):
     """Train `learner` against `opponents`, then evaluate its best checkpoint in detail.
 
     name:              folder name under runs/ (use a new name for every run)
     opponents:         list of agents; plain functions are wrapped automatically
+    evaluation_opponents: defaults to all seven registered opponents
     env_config:        state encoding, e.g. GROUP_131; None = full 164 inputs
     learner:           agent to train; None builds an RLCard DQN sized for env_config
     train_hands:       training hands
@@ -167,6 +173,8 @@ def run_experiment(
     eval_hands:        hands per opponent in each evaluation during training
     final_eval_hands:  hands per opponent in the final evaluation (split across both seats)
     """
+    if seed is not None:
+        set_seed(seed)
     log_dir = os.path.join("runs", name)
 
     # 1. Learner, sized to this env's encoding
@@ -177,15 +185,13 @@ def run_experiment(
                            mlp_layers=[128, 128])
 
     # 2. Train (writes eval_log.csv, latest.pt, best.pt)
-    if evaluation_opponents is None:
-        evaluation_opponents = opponents
     env = TrainingEnv(
-    learner,
-    opponents,
-    env_config=env_config,
-    seed=seed,
-    log_dir=log_dir,
-    evaluation_opponents=evaluation_opponents,
+        learner,
+        opponents,
+        env_config=env_config,
+        seed=seed,
+        log_dir=log_dir,
+        evaluation_opponents=evaluation_opponents,
     )
     print(f"Training '{name}' for {train_hands} hands against "
           f"{[o.name for o in env.opponents]}")
@@ -200,18 +206,26 @@ def run_experiment(
     best_path = os.path.join(log_dir, "best.pt")
     evaluated = "latest (in memory)"
     if os.path.exists(best_path) and hasattr(type(learner), "from_checkpoint"):
-        checkpoint = torch.load(best_path, weights_only=False)   # our own file, so this is safe
+        checkpoint = torch.load(best_path, weights_only=False)
         learner = type(learner).from_checkpoint(checkpoint)
+        evaluated = "best.pt"
+    elif os.path.exists(best_path) and isinstance(learner, ProjectDQNAgent):
+        # Only the online network is needed for greedy evaluation.
+        learner = copy.copy(learner)
+        learner.q_net = copy.deepcopy(learner.q_net)
+        checkpoint = torch.load(best_path, map_location="cpu", weights_only=False)
+        learner.q_net.load_state_dict(checkpoint["q_net"])
         evaluated = "best.pt"
 
     # 4. Detailed evaluation with runner.py + metrics.py + plots.py
     print(f"Final evaluation of {evaluated}:")
     report = detailed_evaluation(
-    learner,
-    env.evaluation_opponents,
-    env_config=env_config,
-    num_hands=final_eval_hands,
-    out_dir=log_dir,)
+        learner,
+        env.evaluation_opponents,
+        env_config=env_config,
+        num_hands=final_eval_hands,
+        out_dir=log_dir,
+    )
 
     overall = sum(m["bb_per_100"] for m in report.values()) / len(report)
 
@@ -223,11 +237,13 @@ def run_experiment(
     # 5. Save settings and results together
     results = {
         "name": name,
+        "learner": type(learner).__name__,
+        "learner_settings": getattr(learner, "settings", None),
+        "seed": seed,
         "env_config": env_config,
         "state_size": env.env.state_shape[0][0],
         "training_opponents": [o.name for o in env.opponents],
         "evaluation_opponents": [o.name for o in env.evaluation_opponents],
-        "seed": seed,
         "train_hands": train_hands,
         "eval_every": eval_every,
         "eval_hands": eval_hands,
