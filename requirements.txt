@@ -1,2 +1,3 @@
 rlcard[torch]
 matplotlib>=3.10
+matplotlib>=3.10
