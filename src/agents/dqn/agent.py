@@ -121,12 +121,13 @@ class DQNAgent:
 
         os.makedirs(directory, exist_ok=True)
 
+        # The replay buffer is left out: at 100k transitions it makes every
+        # checkpoint hundreds of MB, and nothing reloads it.
         checkpoint = {
             "q_net": self.q_net.state_dict(),
             "target_net": self.target_net.state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "total_steps": self.total_steps,
-            "buffer": list(self.buffer.buffer),
         }
 
         torch.save(
