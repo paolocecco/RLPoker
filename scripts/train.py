@@ -90,6 +90,9 @@ def main():
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--buffer-size", type=int)
     parser.add_argument("--warmup", type=int)
+    parser.add_argument("--double", action="store_true", help="Use Double DQN")
+    parser.add_argument("--dueling", action="store_true", help="Use a dueling network")
+    parser.add_argument("--per", action="store_true", help="Use prioritised experience replay")
     args = parser.parse_args()
     if min(args.hands, args.eval_every, args.eval_hands) < 1:
         parser.error("Training hands, evaluation interval and evaluation hands must be positive.")
@@ -109,6 +112,13 @@ def main():
         parser.error("Buffer must fit a batch and warmup must be nonnegative.")
     if is_dqn and config["warmup"] < config["batch_size"]:
         parser.error("DQN warmup must be at least the batch size.")
+
+    if (args.double or args.dueling or args.per) and not is_dqn:
+        parser.error("--double, --dueling and --per are only for DQN.")
+    if is_dqn:
+        config["double"] = args.double
+        config["dueling"] = args.dueling
+        config["per"] = args.per
 
     name = args.name or f"{args.algorithm.lower()}_vs_{'_'.join(args.opponents)}_seed{args.seed}_{RUN_TAG}"
     folder = Path("runs") / name
