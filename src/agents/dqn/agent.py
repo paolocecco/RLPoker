@@ -1,11 +1,12 @@
+import os
 import random
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from agents.dqn.network import QNetwork
-from agents.dqn.replay_buffer import ReplayBuffer
+from agents.dqn.network import DuelingQNetwork, QNetwork
+from agents.dqn.replay_buffer import PrioritizedReplayBuffer, ReplayBuffer
 
 NUM_ACTIONS = 4  # 0 call, 1 raise, 2 fold, 3 check
 
@@ -31,8 +32,36 @@ class DQNAgent:
         eps_decay_steps=50_000,
         target_update=1_000,
         warmup=1_000,
-        
+        double=False,
+        dueling=False,
+        per=False,
+        per_alpha=0.6,
+        per_beta_start=0.4,
+        per_beta_steps=150_000,  # counted in decisions, not hands
     ):
+        # Saved in checkpoints so from_checkpoint can rebuild the same agent.
+        self.config = {
+            "state_dim": state_dim,
+            "num_actions": num_actions,
+            "hidden": hidden,
+            "lr": lr,
+            "gamma": gamma,
+            "buffer_size": buffer_size,
+            "batch_size": batch_size,
+            "eps_start": eps_start,
+            "eps_end": eps_end,
+            "eps_decay_steps": eps_decay_steps,
+            "target_update": target_update,
+            "warmup": warmup,
+            "double": double,
+            "dueling": dueling,
+            "per": per,
+            "per_alpha": per_alpha,
+            "per_beta_start": per_beta_start,
+            "per_beta_steps": per_beta_steps,
+        }
+
+        self.settings = self.config  # train.py writes this to final_results.json
         self.use_raw = False  # RLCard: we return action ids, not strings
 
         self.num_actions = num_actions
@@ -42,38 +71,36 @@ class DQNAgent:
         self.eps_decay_steps = eps_decay_steps
         self.target_update = target_update
         self.warmup = warmup
+        self.double = double
+        self.per = per
+        self.per_beta_start = per_beta_start
+        self.per_beta_steps = per_beta_steps
 
-        self.q_net = QNetwork(state_dim, num_actions, hidden)
-        self.target_net = QNetwork(state_dim, num_actions, hidden)
+        network = DuelingQNetwork if dueling else QNetwork
+        self.q_net = network(state_dim, num_actions, hidden)
+        self.target_net = network(state_dim, num_actions, hidden)
         self.target_net.load_state_dict(self.q_net.state_dict())
 
         self.optimizer = torch.optim.Adam(self.q_net.parameters(), lr=lr)
-        self.buffer = ReplayBuffer(buffer_size)
+        self.buffer = PrioritizedReplayBuffer(buffer_size, per_alpha) if per else ReplayBuffer(buffer_size)
         self.total_steps = 0
         self.last_loss = None
-        self.unnecessary_folds = 0
-        self.fold_and_check_available = 0
 
     def epsilon(self):
         progress = self.total_steps / self.eps_decay_steps
         return max(self.eps_end, self.eps_start - progress * (self.eps_start - self.eps_end))
+
+    def per_beta(self):
+        # Rises to 1, so the importance sampling correction is complete by the end of training.
+        progress = min(1.0, self.total_steps / self.per_beta_steps)
+        return self.per_beta_start + progress * (1 - self.per_beta_start)
 
     def greedy_action(self, state):
         with torch.no_grad():
             obs = torch.as_tensor(state["obs"], dtype=torch.float32)
             q = self.q_net(obs).numpy()
         q[~legal_mask(state)] = -np.inf
-        action = int(np.argmax(q))  
-
-        legal_actions = state["legal_actions"]
-
-        if 2 in legal_actions and 3 in legal_actions:
-            self.fold_and_check_available += 1
-
-            if action == 2:
-                self.unnecessary_folds += 1
-
-        return action 
+        return int(np.argmax(q))
 
     def step(self, state):
         if random.random() < self.epsilon():
@@ -97,40 +124,54 @@ class DQNAgent:
             self.target_net.load_state_dict(self.q_net.state_dict())
 
     def learn(self):
-        obs, actions, rewards, next_obs, next_mask, dones = self.buffer.sample(self.batch_size)
+        if self.per:
+            batch, slots, weights = self.buffer.sample(self.batch_size, self.per_beta())
+        else:
+            batch = self.buffer.sample(self.batch_size)
+        obs, actions, rewards, next_obs, next_mask, dones = batch
 
         # Q(s, a) for the action actually taken in each row.
         q_pred = self.q_net(obs).gather(1, actions.unsqueeze(1)).squeeze(1)
 
         with torch.no_grad():
             q_next = self.target_net(next_obs).masked_fill(~next_mask, float("-inf"))
-            max_next = q_next.max(dim=1).values
+            if self.double:
+                # Double DQN: the online network picks the action, the target network gives its value.
+                online_next = self.q_net(next_obs).masked_fill(~next_mask, float("-inf"))
+                best_actions = online_next.argmax(dim=1)
+                max_next = q_next.gather(1, best_actions.unsqueeze(1)).squeeze(1)
+            else:
+                max_next = q_next.max(dim=1).values
             # A next state with no legal actions gives -inf, and 0 * -inf = nan, so set it to 0.
             max_next = torch.where(next_mask.any(dim=1), max_next, torch.zeros_like(max_next))
             target = rewards + self.gamma * (1 - dones) * max_next
 
-        loss = F.smooth_l1_loss(q_pred, target)
+        if self.per:
+            loss = (weights * F.smooth_l1_loss(q_pred, target, reduction="none")).mean()
+            self.buffer.update_priorities(slots, (target - q_pred).detach().numpy())
+        else:
+            loss = F.smooth_l1_loss(q_pred, target)
         self.optimizer.zero_grad()
         loss.backward()
         self.optimizer.step()
         self.last_loss = loss.item()
 
-    
-    def save_checkpoint(self, directory, filename):
-        import os
-
-        os.makedirs(directory, exist_ok=True)
-
-        # The replay buffer is left out: at 100k transitions it makes every
-        # checkpoint hundreds of MB, and nothing reloads it.
+    def save_checkpoint(self, folder, filename):
         checkpoint = {
+            "config": self.config,
             "q_net": self.q_net.state_dict(),
             "target_net": self.target_net.state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "total_steps": self.total_steps,
         }
+        torch.save(checkpoint, os.path.join(folder, filename))
 
-        torch.save(
-            checkpoint,
-            os.path.join(directory, filename)
-        )
+    @classmethod
+    def from_checkpoint(cls, checkpoint):
+        # The replay buffer is not saved, so a reloaded agent starts with an empty one.
+        agent = cls(**checkpoint["config"])
+        agent.q_net.load_state_dict(checkpoint["q_net"])
+        agent.target_net.load_state_dict(checkpoint["target_net"])
+        agent.optimizer.load_state_dict(checkpoint["optimizer"])
+        agent.total_steps = checkpoint["total_steps"]
+        return agent
