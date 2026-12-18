@@ -78,7 +78,7 @@ def evaluate_agents(player1, player2, num_hands=1000, env_config=None):
 
             raw = state["raw_obs"]
             strength = evaluate_hand_strength(
-                raw["hand"], raw["public_cards"], avoid_dummy_straights=True
+                raw["hand"], raw["public_cards"]
             ) if raw["public_cards"] else None
             action_history.append({
                 "hand_id": episode,

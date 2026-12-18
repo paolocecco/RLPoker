@@ -32,7 +32,7 @@ def evaluate_starting_hand(hole_cards):
     return strong, playable
 
 
-def evaluate_hand_strength(hole_cards, community_cards, *, avoid_dummy_straights=False):
+def evaluate_hand_strength(hole_cards, community_cards, *, avoid_dummy_straights=True):
     """Evaluate hand strength using RLCard's Hand class."""
 
     all_cards = hole_cards + community_cards
