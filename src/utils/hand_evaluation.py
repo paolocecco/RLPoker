@@ -32,7 +32,7 @@ def evaluate_starting_hand(hole_cards):
     return strong, playable
 
 
-def evaluate_hand_strength(hole_cards, community_cards):
+def evaluate_hand_strength(hole_cards, community_cards, *, avoid_dummy_straights=True):
     """Evaluate hand strength using RLCard's Hand class."""
 
     all_cards = hole_cards + community_cards
@@ -52,9 +52,19 @@ def evaluate_hand_strength(hole_cards, community_cards):
 
     dummies = []
 
-    for r in ["2", "4", "6", "8", "T", "Q", "A"]:
+    ranks = "2468TQA"
+    if avoid_dummy_straights:
+        # For evaluation logs, exclude padding that would complete a straight.
+        # Keep the original padding policy for agents trained against it.
+        ranks = "23456789TJQKA"
+        runs = [set(("A" + ranks)[i:i + 5]) for i in range(10)]
+
+    for r in ranks:
         if r not in used_ranks:
+            if avoid_dummy_straights and any(run - used_ranks == {r} for run in runs):
+                continue
             dummies.append(safe_suits[len(dummies) % 2] + r)
+            used_ranks.add(r)
             if len(dummies) == needed:
                 break
 

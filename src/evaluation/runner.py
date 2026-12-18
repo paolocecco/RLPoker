@@ -15,6 +15,7 @@ from environments.extended_rlcard_env import describe_obs
 from environments.rlcard_env import create_environment
 from agents.equity_agent import EquityAgent
 from evaluation.metrics import calculate_metrics
+from utils.hand_evaluation import evaluate_hand_strength
 from evaluation.plots import (
     plot_cumulative_profit,
     plot_action_distribution
@@ -75,10 +76,15 @@ def evaluate_agents(player1, player2, num_hands=1000, env_config=None):
             else:
                 action = player2(state)
 
+            raw = state["raw_obs"]
+            strength = evaluate_hand_strength(
+                raw["hand"], raw["public_cards"]
+            ) if raw["public_cards"] else None
             action_history.append({
                 "hand_id": episode,
                 "player_id": player_id,
                 "street": get_street(state),
+                "hand_strength": strength,
                 "legal_actions": legal_actions,
                 "selected_action": action
             })

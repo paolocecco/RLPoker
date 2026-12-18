@@ -43,6 +43,8 @@ def main():
             actions,
             player_id=0
         )
+        for category, counts in metrics["action_counts_by_hand_strength"].items():
+            print(f"  {category}: {counts}")
         
         summary.append({
         "opponent": opponent_name,
