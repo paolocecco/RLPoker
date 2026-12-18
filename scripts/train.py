@@ -13,7 +13,7 @@ from agents.dqn.agent import DQNAgent
 from agents.opponents import OPPONENTS, make_opponent
 from agents.sac_agent import SACAgent
 from environments.experiment import run_experiment
-from environments.extended_rlcard_env import GROUP_131, GROUP_131_FIXED
+from environments.extended_rlcard_env import FULL_164, GROUP_131, GROUP_131_FIXED
 from environments.rlcard_env import create_environment
 
 ALGORITHM = "DQN"  # Change to "SAC" to run the same experiment with SAC.
@@ -24,7 +24,7 @@ ALGORITHM = "DQN"  # Change to "SAC" to run the same experiment with SAC.
 TRAINING_OPPONENTS = ["loose_equity"]
 EVALUATION_OPPONENTS = list(OPPONENTS)  # All seven, independent of training.
 SEED = 42
-REPRESENTATION = "full"  # full, group131 or group131_fixed
+REPRESENTATION = "full"  # full (173), full164, group131 or group131_fixed
 TRAIN_HANDS = 50_000
 EVAL_EVERY = 10_000
 EVAL_HANDS = 1_000
@@ -57,7 +57,8 @@ SAC_CONFIG = {
     "entropy_ratio": 0.3,
 }
 
-REPRESENTATIONS = {"full": None, "group131": GROUP_131, "group131_fixed": GROUP_131_FIXED}
+REPRESENTATIONS = {"full": None, "full164": FULL_164, "group131": GROUP_131,
+                   "group131_fixed": GROUP_131_FIXED}
 
 
 def build_opponents(names):

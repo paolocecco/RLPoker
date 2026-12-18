@@ -1,7 +1,7 @@
 """
 Extended state representation for RLCard Limit Texas Hold'em.
 
-Default layout (164 inputs), always from the point of view of the player to act:
+Default layout (173 inputs), always from the point of view of the player to act:
 
     Block                     Inputs  Encoding
     hole_cards                  52    binary multi-hot (my two private cards)
@@ -12,6 +12,8 @@ Default layout (164 inputs), always from the point of view of the player to act:
     position                     1    1 if I am the small blind, else 0
     chips                        3    my chips / 50, opponent chips / 50, pot / 100
     betting_round                4    one-hot: pre-flop, flop, turn, river
+    hand_category                9    one-hot made hand: high card .. straight flush,
+                                      from utils.hand_evaluation.evaluate_hand_strength
 
 Each block can be switched off through the config, so the variants for the
 state-representation comparison are just different configs:
@@ -19,7 +21,8 @@ state-representation comparison are just different configs:
     rlcard.make('limit-holdem')                          # RLCard default, 72 inputs
     rlcard.make('limit-holdem-ext', config=GROUP_131)    # group's 131 (RLCard raise counts, incl. bug)
     rlcard.make('limit-holdem-ext', config=GROUP_131_FIXED)  # same 131, counts from our own log
-    rlcard.make('limit-holdem-ext')                      # full 164
+    rlcard.make('limit-holdem-ext', config=FULL_164)     # the 164 without hand strength
+    rlcard.make('limit-holdem-ext')                      # full 173
 
 Raise counts and "who bet last" are computed from our own record of actions,
 not RLCard's `raise_nums`. RLCard builds the first observation of each hand
@@ -30,7 +33,7 @@ Usage:
     import rlcard
     import environments.extended_rlcard_env   # registers 'limit-holdem-ext'
     env = rlcard.make('limit-holdem-ext')
-    env.state_shape[0]                 # [164]
+    env.state_shape[0]                 # [173]
 """
 
 from collections import OrderedDict
@@ -38,6 +41,8 @@ from collections import OrderedDict
 import numpy as np
 from rlcard.envs.limitholdem import LimitholdemEnv
 from rlcard.envs.registration import register, registry
+
+from utils.hand_evaluation import evaluate_hand_strength
 
 NUM_ROUNDS = 4
 MAX_RAISES = 4                  # RLCard allows at most 4 raises per round
@@ -56,13 +61,20 @@ DEFAULT_BLOCKS = {
     'position': True,
     'chips': True,
     'betting_round': True,
+    'hand_category': True,
 }
+
+# RLCard Hand categories 1..9, in order
+HAND_CATEGORIES = ['high_card', 'pair', 'two_pair', 'three_of_a_kind', 'straight',
+                   'flush', 'full_house', 'four_of_a_kind', 'straight_flush']
 
 # The group's original 131-input version, for comparison
 GROUP_131 = {'raise_encoding': 'shared_rlcard', 'last_aggressor': False,
-             'position': False}
+             'position': False, 'hand_category': False}
 # The same 131 inputs, with raise counts taken from our own log (bug fixed)
 GROUP_131_FIXED = {**GROUP_131, 'raise_encoding': 'shared'}
+# The previous default, before hand strength was added (for 164-input checkpoints)
+FULL_164 = {'hand_category': False}
 
 
 class ExtendedLimitholdemEnv(LimitholdemEnv):
@@ -103,6 +115,8 @@ class ExtendedLimitholdemEnv(LimitholdemEnv):
             sizes.append(('chips', 3))
         if b['betting_round']:
             sizes.append(('betting_round', NUM_ROUNDS))
+        if b['hand_category']:
+            sizes.append(('hand_category', len(HAND_CATEGORIES)))
 
         layout, start = OrderedDict(), 0
         for name, size in sizes:
@@ -213,6 +227,10 @@ class ExtendedLimitholdemEnv(LimitholdemEnv):
         if 'betting_round' in self.layout:
             block('betting_round')[BOARD_SIZE_TO_ROUND[len(state['public_cards'])]] = 1
 
+        if 'hand_category' in self.layout:
+            category = evaluate_hand_strength(list(state['hand']), list(state['public_cards']))
+            block('hand_category')[category - 1] = 1
+
         extracted['obs'] = obs
         return extracted
 
@@ -251,6 +269,8 @@ def describe_obs(env, obs):
         out['pot'] = round(float(c[2]) * MAX_POT)
     if 'betting_round' in L:
         out['betting_round'] = ['preflop', 'flop', 'turn', 'river'][int(np.argmax(part('betting_round')))]
+    if 'hand_category' in L:
+        out['hand_category'] = HAND_CATEGORIES[int(np.argmax(part('hand_category')))]
     return out
 
 
