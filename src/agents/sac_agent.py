@@ -8,14 +8,14 @@ import torch
 from torch import nn
 
 
-def make_network(observation_size, hidden_size, num_actions):
-    return nn.Sequential(
-        nn.Linear(observation_size, hidden_size),
-        nn.ReLU(),
-        nn.Linear(hidden_size, hidden_size),
-        nn.ReLU(),
-        nn.Linear(hidden_size, num_actions),
-    )
+def make_network(observation_size, hidden_size, num_actions, hidden_layers):
+    layers = []
+    inputs = observation_size
+    for _ in range(hidden_layers):
+        layers.extend([nn.Linear(inputs, hidden_size), nn.ReLU()])
+        inputs = hidden_size
+    layers.append(nn.Linear(inputs, num_actions))
+    return nn.Sequential(*layers)
 
 
 class SACAgent:
@@ -23,24 +23,42 @@ class SACAgent:
 
     def __init__(
         self,
-        state_dim,
+        state_dim=173,
         num_actions=4,
-        hidden_size=128,
+        hidden_size=256,
         batch_size=128,
-        buffer_size=10000,
+        buffer_size=100000,
         seed=42,
         lr=0.0003,
         gamma=1.0,
         tau=0.005,
         warmup=1000,
         initial_alpha=0.1,
-        entropy_ratio=0.3,
+        entropy_ratio=0.1,
         env_config=None,
+        hidden_layers=2,
+        avoid_free_folds=True,
+        entropy_start_ratio=0.3,
+        entropy_decay_steps=1000000,
+        suit_augmentation=True,
     ):
+        if min(state_dim, num_actions, hidden_size, hidden_layers, batch_size, buffer_size) < 1:
+            raise ValueError("Network, batch and buffer sizes must be positive.")
+        if buffer_size < batch_size or warmup < 0:
+            raise ValueError("The buffer must fit a batch and warmup must be nonnegative.")
+        if not np.isfinite(lr) or lr <= 0 or not np.isfinite(initial_alpha) or initial_alpha <= 0:
+            raise ValueError("Learning rate and initial alpha must be finite and positive.")
+        if not 0 <= gamma <= 1 or not 0 < tau <= 1 or not 0 <= entropy_ratio <= 1:
+            raise ValueError("Check the discount, target update and entropy settings.")
+        if entropy_start_ratio is None:
+            entropy_start_ratio = entropy_ratio
+        if not 0 <= entropy_start_ratio <= 1 or entropy_decay_steps < 1:
+            raise ValueError("Check the starting entropy ratio and schedule length.")
         self.settings = {
             "state_dim": state_dim,
             "num_actions": num_actions,
             "hidden_size": hidden_size,
+            "hidden_layers": hidden_layers,
             "batch_size": batch_size,
             "buffer_size": buffer_size,
             "seed": seed,
@@ -51,6 +69,10 @@ class SACAgent:
             "initial_alpha": initial_alpha,
             "entropy_ratio": entropy_ratio,
             "env_config": copy.deepcopy(env_config),
+            "avoid_free_folds": avoid_free_folds,
+            "entropy_start_ratio": entropy_start_ratio,
+            "entropy_decay_steps": entropy_decay_steps,
+            "suit_augmentation": suit_augmentation,
         }
         self.observation_size = state_dim
         self.num_actions = num_actions
@@ -63,14 +85,32 @@ class SACAgent:
         self.warmup = warmup
         self.entropy_ratio = entropy_ratio
         self.learning_rate = lr
+        self.avoid_free_folds = avoid_free_folds
+        self.entropy_start_ratio = entropy_start_ratio
+        self.entropy_decay_steps = entropy_decay_steps
+        self.suit_augmentation = suit_augmentation
         # Evaluation has its own generator so it does not affect training samples.
         self.rng = np.random.default_rng(seed)
         self.eval_rng = np.random.default_rng(seed + 10000)
+        self.augmentation_rng = np.random.default_rng(seed + 20000)
+        self.card_suit_indices = []
+        if suit_augmentation:
+            from environments.rlcard_env import create_environment
+            probe = create_environment(config=env_config, seed=seed)
+            if probe.state_shape[0][0] != state_dim:
+                raise ValueError("Suit augmentation needs the observation size to match env_config.")
+            # Use the environment's card lookup instead of assuming an order for the 52 cards.
+            for name in ["hole_cards", "community_cards"]:
+                if name in probe.layout:
+                    start, _ = probe.layout[name]
+                    indices = [[start + probe.card2index[suit + rank] for rank in "23456789TJQKA"]
+                               for suit in "SHDC"]
+                    self.card_suit_indices.append(np.array(indices))
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(seed)
-            self.actor = make_network(state_dim, hidden_size, num_actions)
-            self.critic1 = make_network(state_dim, hidden_size, num_actions)
-            self.critic2 = make_network(state_dim, hidden_size, num_actions)
+            self.actor = make_network(state_dim, hidden_size, num_actions, hidden_layers)
+            self.critic1 = make_network(state_dim, hidden_size, num_actions, hidden_layers)
+            self.critic2 = make_network(state_dim, hidden_size, num_actions, hidden_layers)
         # Target critics follow the learned critics slowly instead of receiving gradients.
         self.target1 = copy.deepcopy(self.critic1)
         self.target2 = copy.deepcopy(self.critic2)
@@ -93,6 +133,14 @@ class SACAgent:
             raise ValueError("The observation size does not match this SAC model.")
         return values
 
+    def restrict_mask(self, mask):
+        if not self.avoid_free_folds or self.num_actions < 4:
+            return mask
+        mask = mask.clone() if isinstance(mask, torch.Tensor) else mask.copy()
+        # Limit Hold'em action IDs: 2 is fold, 3 is check.
+        mask[..., 2] &= ~mask[..., 3]
+        return mask
+
     def legal_mask(self, state):
         mask = np.zeros(self.num_actions, dtype=bool)
         for action in state["legal_actions"]:
@@ -101,9 +149,10 @@ class SACAgent:
             mask[action] = True
         if not mask.any():
             raise ValueError("There are no legal actions in this decision state.")
-        return mask
+        return self.restrict_mask(mask)
 
     def policy(self, observations, masks):
+        masks = self.restrict_mask(masks)
         if not masks.any(dim=-1).all():
             raise ValueError("A policy needs at least one legal action per state.")
         logits = self.actor(observations)
@@ -134,7 +183,7 @@ class SACAgent:
     def step(self, state):
         # Collect initial experience using random legal actions.
         if self.total_steps < self.warmup:
-            return int(self.rng.choice(list(state["legal_actions"])))
+            return int(self.rng.choice(np.flatnonzero(self.legal_mask(state))))
         return self.choose_action(state)
 
     def eval_step(self, state):
@@ -193,19 +242,43 @@ class SACAgent:
                 targets[active] += self.gamma * next_values
         return targets
 
+    def sample_replay(self):
+        return self.rng.choice(len(self.buffer), size=self.batch_size, replace=False)
+
+    def current_entropy_ratio(self):
+        decisions_after_warmup = max(0, self.total_steps - self.warmup)
+        progress = min(1.0, decisions_after_warmup / self.entropy_decay_steps)
+        return self.entropy_start_ratio + progress * (self.entropy_ratio - self.entropy_start_ratio)
+
+    def augment_suits(self, states, next_states):
+        if not self.suit_augmentation:
+            return states, next_states
+        states, next_states = states.copy(), next_states.copy()
+        for row in range(len(states)):
+            permutation = self.augmentation_rng.permutation(4)
+            # One shared mapping preserves flushes and the relationship between both states.
+            for indices in self.card_suit_indices:
+                source = indices.reshape(-1)
+                destination = indices[permutation].reshape(-1)
+                states[row, destination] = states[row, source]
+                next_states[row, destination] = next_states[row, source]
+        return states, next_states
+
     def learn(self):
         if len(self.buffer) < self.batch_size:
             return None
-        # Mix past decisions from different hands into one learning batch.
-        indices = self.rng.choice(len(self.buffer), size=self.batch_size, replace=False)
+        indices = self.sample_replay()
         batch = [self.buffer[int(index)] for index in indices]
-        states = torch.tensor(np.array([item["state"] for item in batch]), dtype=torch.float32)
-        masks = torch.tensor(np.array([item["mask"] for item in batch]), dtype=torch.bool)
+        states = np.array([item["state"] for item in batch])
+        masks = self.restrict_mask(torch.tensor(np.array([item["mask"] for item in batch]), dtype=torch.bool))
         actions = torch.tensor([item["action"] for item in batch], dtype=torch.long)
         rewards = torch.tensor([item["reward"] for item in batch], dtype=torch.float32)
-        next_states = torch.tensor(np.array([item["next_state"] for item in batch]), dtype=torch.float32)
+        next_states = np.array([item["next_state"] for item in batch])
         next_masks = torch.tensor(np.array([item["next_mask"] for item in batch]), dtype=torch.bool)
         dones = torch.tensor([item["done"] for item in batch], dtype=torch.bool)
+        states, next_states = self.augment_suits(states, next_states)
+        states = torch.tensor(states, dtype=torch.float32)
+        next_states = torch.tensor(next_states, dtype=torch.float32)
 
         # Train both critics to predict reward plus the next state's soft value.
         targets = self.calculate_targets(rewards, next_states, next_masks, dones)
@@ -231,7 +304,8 @@ class SACAgent:
 
         # Increase alpha when the policy is too predictable, and decrease it otherwise.
         entropy = -(probabilities * logs).sum(dim=1).detach()
-        target_entropy = self.entropy_ratio * masks.sum(dim=1).float().log()
+        entropy_ratio = self.current_entropy_ratio()
+        target_entropy = entropy_ratio * masks.sum(dim=1).float().log()
         alpha_loss = (self.log_alpha.exp() * (entropy - target_entropy)).mean()
         self.alpha_optimizer.zero_grad()
         alpha_loss.backward()
@@ -250,6 +324,8 @@ class SACAgent:
             "actor_loss": float(actor_loss.detach()),
             "alpha": float(self.log_alpha.exp().detach()),
             "entropy": float(entropy.mean()),
+            "target_entropy": float(target_entropy.mean()),
+            "entropy_ratio": entropy_ratio,
         }
 
     def save(self, filename):
@@ -257,12 +333,13 @@ class SACAgent:
         path = Path(filename)
         path.parent.mkdir(parents=True, exist_ok=True)
         checkpoint = {
-            "version": 1,
+            "version": 4,
             "agent_type": "discrete_sac",
             "settings": self.settings,
             "gamma": self.gamma,
             "tau": self.tau,
             "entropy_ratio": self.entropy_ratio,
+            "current_entropy_ratio": self.current_entropy_ratio(),
             "log_alpha": self.log_alpha.detach().clone(),
             "total_steps": self.total_steps,
             "updates": self.updates,
@@ -278,9 +355,25 @@ class SACAgent:
 
     @classmethod
     def from_checkpoint(cls, checkpoint):
-        if checkpoint.get("agent_type") != "discrete_sac" or checkpoint.get("version") != 1:
+        if checkpoint.get("agent_type") != "discrete_sac" or checkpoint.get("version") not in (1, 2, 3, 4):
             raise ValueError("This is not a compatible V3 SAC checkpoint.")
-        agent = cls(**checkpoint["settings"])
+        settings = copy.deepcopy(checkpoint["settings"])
+        if checkpoint["version"] == 1:
+            # Old checkpoints used two hidden layers and uniform replay.
+            settings.setdefault("hidden_layers", 2)
+        if checkpoint["version"] < 3:
+            # Preserve the behavior of older policies when evaluating saved weights.
+            settings.setdefault("avoid_free_folds", False)
+        if checkpoint["version"] < 4:
+            # Earlier policies used a constant entropy target and no suit augmentation.
+            settings.setdefault("entropy_start_ratio", checkpoint["entropy_ratio"])
+            settings.setdefault("suit_augmentation", False)
+        for key in ["per", "per_alpha", "per_beta_start", "per_beta_steps"]:
+            settings.pop(key, None)
+        if settings["state_dim"] == 164 and settings.get("env_config") is None:
+            from environments.extended_rlcard_env import FULL_164
+            settings["env_config"] = copy.deepcopy(FULL_164)
+        agent = cls(**settings)
         for name in ["actor", "critic1", "critic2", "target1", "target2"]:
             getattr(agent, name).load_state_dict(checkpoint[name])
         for name in ["actor_optimizer", "critic_optimizer", "alpha_optimizer"]:

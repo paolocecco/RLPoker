@@ -46,7 +46,8 @@ DQN_CONFIG = {
 }
 
 SAC_CONFIG = {
-    "hidden_size": 128,
+    "hidden_size": 256,
+    "hidden_layers": 2,
     "lr": 0.0003,
     "batch_size": 128,
     "buffer_size": 100_000,
@@ -54,7 +55,11 @@ SAC_CONFIG = {
     "gamma": 1.0,
     "tau": 0.005,
     "initial_alpha": 0.1,
-    "entropy_ratio": 0.3,
+    "entropy_ratio": 0.1,
+    "entropy_start_ratio": 0.3,
+    "entropy_decay_steps": 1_000_000,
+    "avoid_free_folds": True,
+    "suit_augmentation": True,
 }
 
 REPRESENTATIONS = {"full": None, "full164": FULL_164, "group131": GROUP_131,
@@ -86,13 +91,20 @@ def main():
     parser.add_argument("--name", help="Override the generated run folder name")
     parser.add_argument("--log", type=Path, help="DQN diagnostics CSV (default: runs/<name>/dqn.csv)")
     parser.add_argument("--hidden-size", type=int)
+    parser.add_argument("--hidden-layers", type=int, help="Number of hidden layers (SAC only)")
     parser.add_argument("--lr", "--learning-rate", type=float)
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--buffer-size", type=int)
     parser.add_argument("--warmup", type=int)
+    parser.add_argument("--entropy-start-ratio", type=float, help="Starting SAC entropy target ratio")
+    parser.add_argument("--entropy-ratio", type=float, help="Final SAC entropy target ratio")
+    parser.add_argument("--entropy-decay-steps", type=int, help="SAC decisions after warmup to reach the final entropy ratio")
+    parser.add_argument("--no-suit-augmentation", action="store_true", help="Disable SAC replay suit shuffling")
     parser.add_argument("--double", action="store_true", help="Use Double DQN")
     parser.add_argument("--dueling", action="store_true", help="Use a dueling network")
-    parser.add_argument("--per", action="store_true", help="Use prioritised experience replay")
+    replay = parser.add_mutually_exclusive_group()
+    replay.add_argument("--per", action="store_true", help="Use prioritised replay (DQN only)")
+    replay.add_argument("--uniform-replay", action="store_true", help="Sample replay uniformly (SAC always does)")
     args = parser.parse_args()
     if min(args.hands, args.eval_every, args.eval_hands) < 1:
         parser.error("Training hands, evaluation interval and evaluation hands must be positive.")
@@ -101,10 +113,29 @@ def main():
 
     is_dqn = args.algorithm == "DQN"
     config = (DQN_CONFIG if is_dqn else SAC_CONFIG).copy()
+    entropy_options = (args.entropy_start_ratio, args.entropy_ratio, args.entropy_decay_steps)
+    if is_dqn and (any(value is not None for value in entropy_options) or args.no_suit_augmentation):
+        parser.error("Entropy scheduling and suit augmentation options are only for SAC.")
+    if not is_dqn:
+        for key in ["entropy_start_ratio", "entropy_ratio", "entropy_decay_steps"]:
+            if getattr(args, key) is not None:
+                config[key] = getattr(args, key)
+        if not 0 <= config["entropy_start_ratio"] <= 1 or not 0 <= config["entropy_ratio"] <= 1:
+            parser.error("Entropy target ratios must be between zero and one.")
+        if config["entropy_decay_steps"] < 1:
+            parser.error("Entropy decay steps must be positive.")
+        if args.no_suit_augmentation:
+            config["suit_augmentation"] = False
     for key in ("lr", "batch_size", "buffer_size", "warmup", "hidden_size"):
         value = getattr(args, key)
         if value is not None:
             config["hidden" if is_dqn and key == "hidden_size" else key] = value
+    if args.hidden_layers is not None:
+        if is_dqn:
+            parser.error("--hidden-layers is only for SAC.")
+        if args.hidden_layers < 1:
+            parser.error("The number of hidden layers must be positive.")
+        config["hidden_layers"] = args.hidden_layers
     if min(config["lr"], config["batch_size"], config["buffer_size"],
            config["hidden" if is_dqn else "hidden_size"]) <= 0:
         parser.error("Learning rate and network, batch and buffer sizes must be positive.")
