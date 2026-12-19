@@ -91,6 +91,7 @@ def main():
     parser.add_argument("--buffer-size", type=int)
     parser.add_argument("--warmup", type=int)
     parser.add_argument("--double", action="store_true", help="Use Double DQN")
+    parser.add_argument("--n-step", type=int, default=1, help="Decisions per learning target (1 is off)")
     parser.add_argument("--dueling", action="store_true", help="Use a dueling network")
     parser.add_argument("--per", action="store_true", help="Use prioritised experience replay")
     args = parser.parse_args()
@@ -113,12 +114,15 @@ def main():
     if is_dqn and config["warmup"] < config["batch_size"]:
         parser.error("DQN warmup must be at least the batch size.")
 
-    if (args.double or args.dueling or args.per) and not is_dqn:
-        parser.error("--double, --dueling and --per are only for DQN.")
+    if args.n_step < 1:
+        parser.error("--n-step must be at least 1.")
+    if (args.double or args.dueling or args.per or args.n_step > 1) and not is_dqn:
+        parser.error("--double, --dueling, --per and --n-step are only for DQN.")
     if is_dqn:
         config["double"] = args.double
         config["dueling"] = args.dueling
         config["per"] = args.per
+        config["n_step"] = args.n_step
 
     name = args.name or f"{args.algorithm.lower()}_vs_{'_'.join(args.opponents)}_seed{args.seed}_{RUN_TAG}"
     folder = Path("runs") / name

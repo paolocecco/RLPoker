@@ -1,5 +1,6 @@
 import os
 import random
+from collections import deque
 
 import numpy as np
 import torch
@@ -38,6 +39,7 @@ class DQNAgent:
         per_alpha=0.6,
         per_beta_start=0.4,
         per_beta_steps=150_000,  # counted in decisions, not hands
+        n_step=1,  # decisions covered by each learning target, 1 is ordinary DQN
     ):
         # Saved in checkpoints so from_checkpoint can rebuild the same agent.
         self.config = {
@@ -59,6 +61,7 @@ class DQNAgent:
             "per_alpha": per_alpha,
             "per_beta_start": per_beta_start,
             "per_beta_steps": per_beta_steps,
+            "n_step": n_step,
         }
 
         self.settings = self.config  # train.py writes this to final_results.json
@@ -75,6 +78,8 @@ class DQNAgent:
         self.per = per
         self.per_beta_start = per_beta_start
         self.per_beta_steps = per_beta_steps
+        self.n_step = n_step
+        self.recent = deque()  # decisions from this hand that are still waiting for their n-step reward
 
         network = DuelingQNetwork if dueling else QNetwork
         self.q_net = network(state_dim, num_actions, hidden)
@@ -111,10 +116,14 @@ class DQNAgent:
         return self.greedy_action(state), {}  # RLCard expects (action, info)
 
     def feed(self, transition):
-        state, action, reward, next_state, done = transition
-        self.buffer.push(
-            state["obs"], action, reward, next_state["obs"], legal_mask(next_state), done
-        )
+        _, _, _, next_state, done = transition
+        self.recent.append(transition)
+        if done:
+            # The hand is over, so every waiting decision now has all of its rewards.
+            while self.recent:
+                self.store_oldest(next_state, done)
+        elif len(self.recent) == self.n_step:
+            self.store_oldest(next_state, done)
         self.total_steps += 1
 
         if len(self.buffer) >= self.warmup:
@@ -122,6 +131,14 @@ class DQNAgent:
 
         if self.total_steps % self.target_update == 0:
             self.target_net.load_state_dict(self.q_net.state_dict())
+
+    def store_oldest(self, next_state, done):
+        # R = r_1 + gamma * r_2 + ... over the waiting decisions, followed by the state after them.
+        n_step_reward = sum(self.gamma**k * t[2] for k, t in enumerate(self.recent))
+        state, action = self.recent.popleft()[:2]
+        self.buffer.push(
+            state["obs"], action, n_step_reward, next_state["obs"], legal_mask(next_state), done
+        )
 
     def learn(self):
         if self.per:
@@ -144,7 +161,8 @@ class DQNAgent:
                 max_next = q_next.max(dim=1).values
             # A next state with no legal actions gives -inf, and 0 * -inf = nan, so set it to 0.
             max_next = torch.where(next_mask.any(dim=1), max_next, torch.zeros_like(max_next))
-            target = rewards + self.gamma * (1 - dones) * max_next
+            # Shorter returns only happen when the hand ends, where (1 - dones) removes this term.
+            target = rewards + self.gamma**self.n_step * (1 - dones) * max_next
 
         if self.per:
             loss = (weights * F.smooth_l1_loss(q_pred, target, reduction="none")).mean()
