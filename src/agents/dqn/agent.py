@@ -40,6 +40,8 @@ class DQNAgent:
         per_beta_start=0.4,
         per_beta_steps=150_000,  # counted in decisions, not hands
         n_step=1,  # decisions covered by each learning target, 1 is ordinary DQN
+        mse=False,  # squared error loss instead of Huber
+        max_grad_norm=10.0,  # only used with mse
     ):
         # Saved in checkpoints so from_checkpoint can rebuild the same agent.
         self.config = {
@@ -62,6 +64,8 @@ class DQNAgent:
             "per_beta_start": per_beta_start,
             "per_beta_steps": per_beta_steps,
             "n_step": n_step,
+            "mse": mse,
+            "max_grad_norm": max_grad_norm,
         }
 
         self.settings = self.config  # train.py writes this to final_results.json
@@ -79,6 +83,8 @@ class DQNAgent:
         self.per_beta_start = per_beta_start
         self.per_beta_steps = per_beta_steps
         self.n_step = n_step
+        self.mse = mse
+        self.max_grad_norm = max_grad_norm
         self.recent = deque()  # decisions from this hand that are still waiting for their n-step reward
 
         network = DuelingQNetwork if dueling else QNetwork
@@ -164,13 +170,22 @@ class DQNAgent:
             # Shorter returns only happen when the hand ends, where (1 - dones) removes this term.
             target = rewards + self.gamma**self.n_step * (1 - dones) * max_next
 
+        if self.mse:
+            # Squared error settles on the average payoff. Huber underweights rare large payoffs.
+            # The 0.5 makes it equal to Huber for errors below 1.
+            losses = 0.5 * F.mse_loss(q_pred, target, reduction="none")
+        else:
+            losses = F.smooth_l1_loss(q_pred, target, reduction="none")
+
         if self.per:
-            loss = (weights * F.smooth_l1_loss(q_pred, target, reduction="none")).mean()
+            loss = (weights * losses).mean()
             self.buffer.update_priorities(slots, (target - q_pred).detach().numpy())
         else:
-            loss = F.smooth_l1_loss(q_pred, target)
+            loss = losses.mean()
         self.optimizer.zero_grad()
         loss.backward()
+        if self.mse:
+            torch.nn.utils.clip_grad_norm_(self.q_net.parameters(), self.max_grad_norm)
         self.optimizer.step()
         self.last_loss = loss.item()
 
