@@ -141,7 +141,7 @@ class TrainingEnv:
         if dqn_log is not None:
             dqn_log.parent.mkdir(parents=True, exist_ok=True)
             with dqn_log.open("x", newline="") as f:
-                csv.writer(f).writerow(["hand", "steps", "epsilon", "loss", "eval_bb_per_hand"])
+                csv.writer(f).writerow(["hand", "steps", "epsilon", "loss", "mean_q", "entropy", "eval_bb_per_hand"])
 
         best = float("-inf")
 
@@ -163,7 +163,11 @@ class TrainingEnv:
                 with dqn_log.open("a", newline="") as f:
                     csv.writer(f).writerow([
                         self.hands_played, self.learner.total_steps, self.learner.epsilon(),
-                        self.learner.last_loss, scores["overall"] / 100,
+                        self.learner.last_loss,
+                        # Mean predicted Q and (C51 only) entropy of the return distribution, last batch.
+                        getattr(self.learner, "last_mean_q", None),
+                        getattr(self.learner, "last_entropy", None),
+                        scores["overall"] / 100,
                     ])
 
             filename = f"checkpoint_{self.hands_played}.pt"

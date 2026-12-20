@@ -43,6 +43,11 @@ DQN_CONFIG = {
     "eps_decay_steps": 50_000,
     "target_update": 1_000,
     "warmup": 1_000,
+    # C51 support, used with --distributional. Payoffs are in big blinds and heads-up limit
+    # hold'em can win or lose at most 25 BB, so +-25 never clamps a return.
+    "n_atoms": 51,
+    "v_min": -25.0,
+    "v_max": 25.0,
 }
 
 SAC_CONFIG = {
@@ -102,6 +107,10 @@ def main():
     parser.add_argument("--no-suit-augmentation", action="store_true", help="Disable SAC replay suit shuffling")
     parser.add_argument("--double", action="store_true", help="Use Double DQN")
     parser.add_argument("--dueling", action="store_true", help="Use a dueling network")
+    parser.add_argument("--distributional", action="store_true", help="Use distributional DQN (C51)")
+    parser.add_argument("--n-atoms", type=int, help="C51 support size (default 51)")
+    parser.add_argument("--v-min", type=float, help="C51 lowest return, in big blinds (default -25)")
+    parser.add_argument("--v-max", type=float, help="C51 highest return, in big blinds (default 25)")
     replay = parser.add_mutually_exclusive_group()
     replay.add_argument("--per", action="store_true", help="Use prioritised replay (DQN only)")
     replay.add_argument("--uniform-replay", action="store_true", help="Sample replay uniformly (SAC always does)")
@@ -144,12 +153,21 @@ def main():
     if is_dqn and config["warmup"] < config["batch_size"]:
         parser.error("DQN warmup must be at least the batch size.")
 
-    if (args.double or args.dueling or args.per) and not is_dqn:
-        parser.error("--double, --dueling and --per are only for DQN.")
+    support_options = (args.n_atoms, args.v_min, args.v_max)
+    if (args.double or args.dueling or args.per or args.distributional) and not is_dqn:
+        parser.error("--double, --dueling, --per and --distributional are only for DQN.")
+    if any(value is not None for value in support_options) and not args.distributional:
+        parser.error("--n-atoms, --v-min and --v-max need --distributional.")
     if is_dqn:
         config["double"] = args.double
         config["dueling"] = args.dueling
         config["per"] = args.per
+        config["distributional"] = args.distributional
+        for key in ("n_atoms", "v_min", "v_max"):
+            if getattr(args, key) is not None:
+                config[key] = getattr(args, key)
+        if config["n_atoms"] < 2 or config["v_min"] >= config["v_max"]:
+            parser.error("C51 needs at least two atoms and --v-min below --v-max.")
 
     name = args.name or f"{args.algorithm.lower()}_vs_{'_'.join(args.opponents)}_seed{args.seed}_{RUN_TAG}"
     folder = Path("runs") / name
