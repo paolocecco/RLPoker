@@ -6,7 +6,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from agents.dqn.network import DuelingQNetwork, QNetwork
+from agents.dqn.network import DuelingQNetwork, HLGaussNetwork, QNetwork
 from agents.dqn.replay_buffer import PrioritizedReplayBuffer, ReplayBuffer
 
 NUM_ACTIONS = 4  # 0 call, 1 raise, 2 fold, 3 check
@@ -42,6 +42,7 @@ class DQNAgent:
         n_step=1,  # decisions covered by each learning target, 1 is ordinary DQN
         mse=False,  # squared error loss instead of Huber
         max_grad_norm=10.0,  # only used with mse
+        hl_gauss=False,  # predict payoff bins and train with cross-entropy instead of Huber
     ):
         # Saved in checkpoints so from_checkpoint can rebuild the same agent.
         self.config = {
@@ -66,7 +67,11 @@ class DQNAgent:
             "n_step": n_step,
             "mse": mse,
             "max_grad_norm": max_grad_norm,
+            "hl_gauss": hl_gauss,
         }
+
+        if mse and hl_gauss:
+            raise ValueError("mse and hl_gauss are different losses, so only one can be used.")
 
         self.settings = self.config  # train.py writes this to final_results.json
         self.use_raw = False  # RLCard: we return action ids, not strings
@@ -85,11 +90,16 @@ class DQNAgent:
         self.n_step = n_step
         self.mse = mse
         self.max_grad_norm = max_grad_norm
+        self.hl_gauss = hl_gauss
         self.recent = deque()  # decisions from this hand that are still waiting for their n-step reward
 
-        network = DuelingQNetwork if dueling else QNetwork
-        self.q_net = network(state_dim, num_actions, hidden)
-        self.target_net = network(state_dim, num_actions, hidden)
+        if hl_gauss:
+            self.q_net = HLGaussNetwork(state_dim, num_actions, hidden, dueling)
+            self.target_net = HLGaussNetwork(state_dim, num_actions, hidden, dueling)
+        else:
+            network = DuelingQNetwork if dueling else QNetwork
+            self.q_net = network(state_dim, num_actions, hidden)
+            self.target_net = network(state_dim, num_actions, hidden)
         self.target_net.load_state_dict(self.q_net.state_dict())
 
         self.optimizer = torch.optim.Adam(self.q_net.parameters(), lr=lr)
@@ -154,7 +164,11 @@ class DQNAgent:
         obs, actions, rewards, next_obs, next_mask, dones = batch
 
         # Q(s, a) for the action actually taken in each row.
-        q_pred = self.q_net(obs).gather(1, actions.unsqueeze(1)).squeeze(1)
+        if self.hl_gauss:
+            logits = self.q_net.logits(obs)[torch.arange(len(actions)), actions]
+            q_pred = self.q_net.q_values(logits)
+        else:
+            q_pred = self.q_net(obs).gather(1, actions.unsqueeze(1)).squeeze(1)
 
         with torch.no_grad():
             q_next = self.target_net(next_obs).masked_fill(~next_mask, float("-inf"))
@@ -170,7 +184,10 @@ class DQNAgent:
             # Shorter returns only happen when the hand ends, where (1 - dones) removes this term.
             target = rewards + self.gamma**self.n_step * (1 - dones) * max_next
 
-        if self.mse:
+        if self.hl_gauss:
+            # Cross-entropy between the predicted bins and a bell curve centred on the same target.
+            losses = F.cross_entropy(logits, self.q_net.target_probs(target), reduction="none")
+        elif self.mse:
             # Squared error settles on the average payoff. Huber underweights rare large payoffs.
             # The 0.5 makes it equal to Huber for errors below 1.
             losses = 0.5 * F.mse_loss(q_pred, target, reduction="none")
