@@ -43,6 +43,7 @@ class DQNAgent:
         mse=False,  # squared error loss instead of Huber
         max_grad_norm=10.0,  # only used with mse
         hl_gauss=False,  # predict payoff bins and train with cross-entropy instead of Huber
+        layer_norm=False,
     ):
         # Saved in checkpoints so from_checkpoint can rebuild the same agent.
         self.config = {
@@ -68,6 +69,7 @@ class DQNAgent:
             "mse": mse,
             "max_grad_norm": max_grad_norm,
             "hl_gauss": hl_gauss,
+            "layer_norm": layer_norm,
         }
 
         if mse and hl_gauss:
@@ -94,12 +96,12 @@ class DQNAgent:
         self.recent = deque()  # decisions from this hand that are still waiting for their n-step reward
 
         if hl_gauss:
-            self.q_net = HLGaussNetwork(state_dim, num_actions, hidden, dueling)
-            self.target_net = HLGaussNetwork(state_dim, num_actions, hidden, dueling)
+            self.q_net = HLGaussNetwork(state_dim, num_actions, hidden, dueling, layer_norm)
+            self.target_net = HLGaussNetwork(state_dim, num_actions, hidden, dueling, layer_norm)
         else:
             network = DuelingQNetwork if dueling else QNetwork
-            self.q_net = network(state_dim, num_actions, hidden)
-            self.target_net = network(state_dim, num_actions, hidden)
+            self.q_net = network(state_dim, num_actions, hidden, layer_norm)
+            self.target_net = network(state_dim, num_actions, hidden, layer_norm)
         self.target_net.load_state_dict(self.q_net.state_dict())
 
         self.optimizer = torch.optim.Adam(self.q_net.parameters(), lr=lr)

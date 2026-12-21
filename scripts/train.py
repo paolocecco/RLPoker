@@ -94,6 +94,7 @@ def main():
     parser.add_argument("--n-step", type=int, default=1, help="Decisions per learning target (1 is off)")
     parser.add_argument("--mse", action="store_true", help="Use squared error loss instead of Huber")
     parser.add_argument("--hl-gauss", action="store_true", help="Use HL-Gauss payoff bins and cross-entropy loss")
+    parser.add_argument("--layer-norm", action="store_true", help="Add LayerNorm to the hidden layers")
     parser.add_argument("--dueling", action="store_true", help="Use a dueling network")
     parser.add_argument("--per", action="store_true", help="Use prioritised experience replay")
     args = parser.parse_args()
@@ -120,8 +121,9 @@ def main():
         parser.error("--n-step must be at least 1.")
     if args.mse and args.hl_gauss:
         parser.error("Choose --mse or --hl-gauss, not both.")
-    if (args.double or args.dueling or args.per or args.n_step > 1 or args.mse or args.hl_gauss) and not is_dqn:
-        parser.error("--double, --dueling, --per, --n-step, --mse and --hl-gauss are only for DQN.")
+    if (args.double or args.dueling or args.per or args.n_step > 1 or args.mse or args.hl_gauss
+            or args.layer_norm) and not is_dqn:
+        parser.error("--double, --dueling, --per, --n-step, --mse, --hl-gauss and --layer-norm are only for DQN.")
     if is_dqn:
         config["double"] = args.double
         config["dueling"] = args.dueling
@@ -129,6 +131,7 @@ def main():
         config["n_step"] = args.n_step
         config["mse"] = args.mse
         config["hl_gauss"] = args.hl_gauss
+        config["layer_norm"] = args.layer_norm
 
     name = args.name or f"{args.algorithm.lower()}_vs_{'_'.join(args.opponents)}_seed{args.seed}_{RUN_TAG}"
     folder = Path("runs") / name

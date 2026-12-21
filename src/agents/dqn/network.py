@@ -4,15 +4,23 @@ import torch
 import torch.nn as nn
 
 
+def hidden_layer(inputs, outputs, layer_norm):
+    """Linear layer and ReLU, with optional LayerNorm (Ba et al., 2016) between them.
+
+    LayerNorm rescales a layer's values for each state to a steady average and spread.
+    """
+    if layer_norm:
+        return [nn.Linear(inputs, outputs), nn.LayerNorm(outputs), nn.ReLU()]
+    return [nn.Linear(inputs, outputs), nn.ReLU()]
+
+
 class QNetwork(nn.Module):
-    def __init__(self, state_dim, num_actions=4, hidden=128):
+    def __init__(self, state_dim, num_actions=4, hidden=128, layer_norm=False):
         super().__init__()
         # No activation on the output: Q-values can be negative.
         self.net = nn.Sequential(
-            nn.Linear(state_dim, hidden),
-            nn.ReLU(),
-            nn.Linear(hidden, hidden),
-            nn.ReLU(),
+            *hidden_layer(state_dim, hidden, layer_norm),
+            *hidden_layer(hidden, hidden, layer_norm),
             nn.Linear(hidden, num_actions),
         )
 
@@ -23,13 +31,13 @@ class QNetwork(nn.Module):
 class DuelingQNetwork(nn.Module):
     """Dueling network (Wang et al., 2016): Q(s, a) = V(s) + A(s, a) - mean of A(s, .)."""
 
-    def __init__(self, state_dim, num_actions=4, hidden=128):
+    def __init__(self, state_dim, num_actions=4, hidden=128, layer_norm=False):
         super().__init__()
         # Each stream is half width, so the total size is about the same as QNetwork.
         stream = hidden // 2
-        self.shared = nn.Sequential(nn.Linear(state_dim, hidden), nn.ReLU())
-        self.value = nn.Sequential(nn.Linear(hidden, stream), nn.ReLU(), nn.Linear(stream, 1))
-        self.advantage = nn.Sequential(nn.Linear(hidden, stream), nn.ReLU(), nn.Linear(stream, num_actions))
+        self.shared = nn.Sequential(*hidden_layer(state_dim, hidden, layer_norm))
+        self.value = nn.Sequential(*hidden_layer(hidden, stream, layer_norm), nn.Linear(stream, 1))
+        self.advantage = nn.Sequential(*hidden_layer(hidden, stream, layer_norm), nn.Linear(stream, num_actions))
 
     def forward(self, x):
         features = self.shared(x)
@@ -47,7 +55,7 @@ class HLGaussNetwork(nn.Module):
     Payoffs are in big blinds. A hand cannot win or lose more than 25, so -30 to 30 leaves a margin.
     """
 
-    def __init__(self, state_dim, num_actions=4, hidden=128, dueling=False,
+    def __init__(self, state_dim, num_actions=4, hidden=128, dueling=False, layer_norm=False,
                  v_min=-30.0, v_max=30.0, num_bins=60, sigma_ratio=0.75):
         super().__init__()
         self.num_actions = num_actions
@@ -61,13 +69,13 @@ class HLGaussNetwork(nn.Module):
 
         if dueling:
             stream = hidden // 2
-            self.shared = nn.Sequential(nn.Linear(state_dim, hidden), nn.ReLU())
-            self.value = nn.Sequential(nn.Linear(hidden, stream), nn.ReLU(), nn.Linear(stream, num_bins))
+            self.shared = nn.Sequential(*hidden_layer(state_dim, hidden, layer_norm))
+            self.value = nn.Sequential(*hidden_layer(hidden, stream, layer_norm), nn.Linear(stream, num_bins))
             self.advantage = nn.Sequential(
-                nn.Linear(hidden, stream), nn.ReLU(), nn.Linear(stream, num_actions * num_bins)
+                *hidden_layer(hidden, stream, layer_norm), nn.Linear(stream, num_actions * num_bins)
             )
         else:
-            self.net = QNetwork(state_dim, num_actions * num_bins, hidden)
+            self.net = QNetwork(state_dim, num_actions * num_bins, hidden, layer_norm)
 
     def logits(self, x):
         """Unnormalised log probabilities, shape (..., num_actions, num_bins)."""
